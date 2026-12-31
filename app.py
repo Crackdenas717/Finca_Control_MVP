@@ -5,7 +5,6 @@ import streamlit as st
 import pandas as pd
 from supabase import create_client
 from streamlit_autorefresh import st_autorefresh
-
 st.set_page_config(page_title="Finca Control 2.0", page_icon="🍌", layout="wide")
 st.markdown("""
 <style>
@@ -29,6 +28,11 @@ st.markdown("""
 .stApp{background:var(--fc-bg)!important}
 [data-testid="stSidebar"]{background:#173f35!important}
 [data-testid="stSidebar"] *{color:#f4fff7!important}
+[data-testid="stSidebar"] p{font-size:1.25rem!important}
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p{font-size:1.09375rem!important}
+[data-testid="stSidebar"] h2{font-size:2.1875rem!important}
+[data-testid="stSidebar"] button[kind="secondary"]{background:#215446;border-color:#548071}
+[data-testid="stSidebar"] button[kind="primary"]{background:#31795a;border-color:#99d6a8}
 @media (min-width: 992px){
   [data-testid="stSidebar"][aria-expanded="true"]{min-width:393px!important;width:393px!important}
 }
@@ -46,27 +50,22 @@ div[data-testid="stMetric"] [data-testid="stMetricLabel"]{color:var(--fc-muted)!
 div[data-testid="stMetric"] [data-testid="stMetricValue"]{color:var(--fc-text)!important}
 </style>
 """, unsafe_allow_html=True)
-
 URL=st.secrets.get("SUPABASE_URL",os.getenv("SUPABASE_URL",""))
 KEY=st.secrets.get("SUPABASE_ANON_KEY",os.getenv("SUPABASE_ANON_KEY",""))
 BUCKET="finca-comprobantes"
 REFRESH_SECONDS=300   # actualización automática de la pantalla (5 minutos)
 CACHE_TTL=240         # los datos se guardan en caché 4 min: menos consultas a Supabase
-
 def money(v):
     try:return "$ "+f"{float(v):,.0f}".replace(",","X").replace(".",",").replace("X",".")
     except:return "$ 0"
-
 def db():
     if not (URL and KEY): return None
     if "sb_client" not in st.session_state:
         st.session_state["sb_client"]=create_client(URL,KEY)
     return st.session_state["sb_client"]
-
 def logout():
     for k in ["access_token","refresh_token","user_email","user_id","role","sb_client"]: st.session_state.pop(k,None)
     st.rerun()
-
 def login():
     st.markdown('<div class="hero"><h1>🍌 FINCA CONTROL 2.0</h1><p>Administración agrícola y financiera compartida · COP</p></div>',unsafe_allow_html=True)
     st.subheader("Acceso de socios")
@@ -82,7 +81,6 @@ def login():
             st.rerun()
         except Exception: st.error("No se pudo iniciar sesión. Comprueba tus credenciales.")
     st.caption("Cada socio debe entrar con su propia cuenta.")
-
 supabase=db()
 if not supabase:
     st.error("Faltan SUPABASE_URL y SUPABASE_ANON_KEY en los Secrets del hosting."); st.stop()
@@ -97,7 +95,6 @@ try:
     supabase.postgrest.auth(st.session_state["access_token"])
 except Exception:
     logout()
-
 @st.cache_data(ttl=CACHE_TTL,show_spinner=False)
 def load_table(table,user_id,_client):
     # _client lleva guion bajo para que Streamlit no intente "hashearlo".
@@ -119,7 +116,6 @@ def delete(table,rid):
     st.cache_data.clear()
 def admin():
     return st.session_state.get("role")=="admin"
-
 if "role" not in st.session_state:
     try:
         roles=supabase.table("user_roles").select("role").eq("user_id",st.session_state["user_id"]).execute().data
@@ -127,10 +123,9 @@ if "role" not in st.session_state:
     except Exception:
         st.error("Falta aplicar la migración SQL de Finca Control 2.0. No continúes registrando cambios hasta ejecutarla.")
         st.stop()
-
 # Auto-refresh cada 5 min + datos en caché; el botón "Actualizar ahora" fuerza la recarga.
 st_autorefresh(interval=REFRESH_SECONDS*1000,key="fc2_refresh")
-tables=["expenses","contributions","workers","inventory","sales","harvests","receipts","partner_shares","audit_log","farm_config"]
+tables=["expenses","contributions","workers","inventory","sales","harvests","receipts","audit_log","farm_config"]
 try:
     data={t:select(t) for t in tables}
 except Exception as e:
@@ -138,8 +133,31 @@ except Exception as e:
     st.exception(e); st.stop()
 expenses=data["expenses"]; contributions=data["contributions"]; workers=data["workers"]
 inventory=data["inventory"]; sales=data["sales"]; harvests=data["harvests"]
-receipts=data["receipts"]; shares=data["partner_shares"]; farm_config=data["farm_config"]
+receipts=data["receipts"]; farm_config=data["farm_config"]
+SOCIOS={"STIVEN LOZADA":33.34,"JAVIER CORREA":33.33,"BRAYAN CARDENAS":33.33}
+PAGADORES=[*SOCIOS,"Caja común"]
 
+def normalizar(nombre):
+    return " ".join((nombre or "").upper().split())
+
+def balance(gastos, aportes, jornales):
+    coste=sum(float(r.get("total") or 0) for r in gastos+jornales)
+    filas=[]
+    for nombre,pct in SOCIOS.items():
+        efectivo=sum(float(r.get("amount") or 0) for r in aportes if normalizar(r.get("partner"))==nombre)
+        compras=sum(float(r.get("total") or 0) for r in gastos if normalizar(r.get("paid_by"))==nombre)
+        pagos=sum(float(r.get("total") or 0) for r in jornales if r.get("status")=="Pagado" and normalizar(r.get("paid_by"))==nombre)
+        credito=efectivo+compras+pagos
+        cuota=round(coste*pct/100,2)
+        filas.append({"Socio":nombre,"Participación %":pct,"Aportaciones COP":efectivo,
+                      "Gastos pagados COP":compras,"Jornales pagados COP":pagos,
+                      "Total acreditado COP":credito,"Parte del coste COP":cuota,
+                      "Saldo a favor / (pendiente) COP":round(credito-cuota,2)})
+    return filas
+
+def navegar(destino):
+    st.session_state["seccion"]=destino
+    st.session_state["cerrar_menu"]=True
 def frame(rows):
     return pd.DataFrame(rows) if rows else pd.DataFrame()
 def excel_bytes(sheets):
@@ -152,7 +170,6 @@ def excel_bytes(sheets):
     return out.getvalue()
 def period_filter(rows,field,start,end):
     return [r for r in rows if r.get(field) and start<=str(r[field])[:10]<=end]
-
 with st.sidebar:
     st.markdown("## 🍌 FINCA CONTROL")
     st.caption("Plantación de plátano · 3–5 ha")
@@ -160,26 +177,44 @@ with st.sidebar:
           "Facturas y recibos","Ingresos y ventas","Producción y cosecha","Gestión de registros",
           "Socios y balances","Informes","Auditoría"]
     if admin(): menu.append("Administración")
-    page=st.radio("MENÚ",menu)
+    page=st.session_state.get("seccion","Dashboard")
+    if page not in menu:
+        page="Dashboard"
+    for destino in menu:
+        st.button(destino,key="nav_"+destino,on_click=navegar,args=(destino,),
+                  type="primary" if destino==page else "secondary",use_container_width=True)
     st.divider(); st.caption(st.session_state["user_email"])
     st.caption(f"Actualización automática cada {REFRESH_SECONDS//60} minutos")
     if st.button("🔄 Actualizar ahora",use_container_width=True):
         st.cache_data.clear(); st.rerun()
     if st.button("Cerrar sesión",use_container_width=True): logout()
 
+if st.session_state.pop("cerrar_menu",False):
+    import streamlit.components.v1 as components
+    components.html("""
+    <script>
+    const doc=window.parent.document;
+    const bar=doc.querySelector('[data-testid="stSidebar"][aria-expanded="true"]');
+    const closeButton=bar?.querySelector('[data-testid="stSidebarCollapseButton"] button,button[data-testid="stSidebarCollapseButton"],button[aria-label="Close sidebar"],button[aria-label="Collapse sidebar"]');
+    closeButton?.click();
+    doc.querySelector('[data-testid="stMain"],section.main')?.scrollTo(0,0);
+    </script>""",height=0)
+if st.session_state.pop("jornal_guardado",False):
+    st.success("Jornal actualizado correctamente.")
+
 st.markdown('<div class="hero"><h1>🍌 FINCA CONTROL 2.0</h1><p>Control de inversión, gastos, producción y rentabilidad · Pesos colombianos</p></div>',unsafe_allow_html=True)
 cost_exp=sum(float(x.get("total") or 0) for x in expenses)
 cost_workers=sum(float(x.get("total") or 0) for x in workers)
 sales_total=sum(float(x.get("total") or 0) for x in sales)
 contrib_total=sum(float(x.get("amount") or 0) for x in contributions)
-
 if page=="Dashboard":
     st.subheader("Resumen de la finca")
     a,b,c,d=st.columns(4)
     a.metric("Gastos registrados",money(cost_exp))
     b.metric("Aportaciones",money(contrib_total))
     c.metric("Ventas",money(sales_total))
-    d.metric("Resultado ventas − gastos",money(sales_total-cost_exp-cost_workers))
+    d.metric("Ventas − gastos y jornales",money(sales_total-cost_exp-cost_workers))
+    st.metric("Jornales pendientes de pago", money(sum(float(r.get("total") or 0) for r in workers if r.get("status")=="Pendiente")))
     l,r=st.columns(2)
     with l:
         st.markdown("#### Gastos por categoría")
@@ -193,7 +228,6 @@ if page=="Dashboard":
         else:
             st.info("Sin movimientos.")
     st.caption("Nota: el resultado incluye los jornales registrados aparte. No dupliques esos mismos jornales también como gastos.")
-
 elif page=="Gastos y compras":
     st.subheader("Registrar gasto o compra")
     with st.form("expense_add",clear_on_submit=True):
@@ -204,11 +238,11 @@ elif page=="Gastos y compras":
         with x2:
             qty=st.number_input("Cantidad",min_value=0.0); unit=st.text_input("Unidad")
             price=st.number_input("Precio unitario COP",min_value=0.0,step=1000.0)
-            payer=st.text_input("Pagado por (nombre del socio o Caja común)")
+            payer=st.selectbox("Pagado por",["",*PAGADORES])
         notes=st.text_area("Observaciones"); st.write("**Total:**",money(qty*price))
         ok=st.form_submit_button("Guardar gasto",use_container_width=True)
     if ok:
-        if not desc.strip() or qty*price<=0: st.warning("Completa descripción e importe.")
+        if not payer or not desc.strip() or qty*price<=0: st.warning("Completa pagador, descripción e importe.")
         else:
             insert("expenses",{"spent_on":str(f),"category":cat,"description":desc,"supplier":supplier,"quantity":qty,"unit":unit,"unit_price":price,"total":qty*price,"paid_by":payer,"notes":notes})
             st.success("Gasto guardado."); st.rerun()
@@ -221,7 +255,9 @@ elif page=="Gastos y compras":
         rec=choices[label]
         with st.form("expense_edit"):
             desc2=st.text_input("Descripción",rec.get("description","")); total2=st.number_input("Total COP",min_value=0.0,value=float(rec.get("total") or 0),step=1000.0)
-            payer2=st.text_input("Pagado por",rec.get("paid_by") or ""); note2=st.text_area("Observaciones",rec.get("notes") or "")
+            opciones=list(dict.fromkeys([rec.get("paid_by") or "",*PAGADORES]))
+            payer2=st.selectbox("Pagado por",opciones,key=f"pagador_{rec['id']}")
+            note2=st.text_area("Observaciones",rec.get("notes") or "")
             save=st.form_submit_button("Guardar cambios")
         if save:
             update("expenses",rec["id"],{"description":desc2,"total":total2,"paid_by":payer2,"notes":note2})
@@ -232,11 +268,10 @@ elif page=="Gastos y compras":
                 if st.button("Eliminar gasto seleccionado",disabled=not confirm):
                     delete("expenses",rec["id"]); st.success("Eliminado. La auditoría conserva el evento."); st.rerun()
     else: st.info("No hay gastos registrados.")
-
 elif page=="Aportaciones":
     st.subheader("Aportaciones de socios")
     with st.form("contrib_add",clear_on_submit=True):
-        p=st.text_input("Socio"); amt=st.number_input("Importe COP",min_value=0.0,step=10000.0)
+        p=st.selectbox("Socio",["",*SOCIOS]); amt=st.number_input("Importe COP",min_value=0.0,step=10000.0)
         dt=st.date_input("Fecha",date.today()); method=st.selectbox("Forma",["Efectivo","Transferencia","Consignación","Otro"])
         ref=st.text_input("Referencia"); note=st.text_area("Observaciones")
         ok=st.form_submit_button("Registrar aportación")
@@ -247,21 +282,48 @@ elif page=="Aportaciones":
         st.dataframe(frame(contributions),use_container_width=True,hide_index=True)
     else:
         st.info("Sin aportaciones.")
-
 elif page=="Trabajadores y jornales":
     st.subheader("Trabajadores y jornales")
     with st.form("worker_add",clear_on_submit=True):
         worker=st.text_input("Trabajador"); dt=st.date_input("Fecha",date.today()); task=st.text_input("Labor")
         days=st.number_input("Jornales",min_value=0.0,step=.5); rate=st.number_input("Valor por jornal COP",min_value=0.0,step=1000.0)
-        status=st.selectbox("Estado",["Pendiente","Pagado"]); ok=st.form_submit_button("Guardar jornal")
+        pagador=st.selectbox("¿Quién pagó el jornal?",["Pendiente de pago",*SOCIOS])
+        ok=st.form_submit_button("Guardar jornal")
     if ok:
-        if not worker.strip() or days*rate<=0: st.warning("Completa trabajador y valor.")
-        else: insert("workers",{"worker":worker,"work_date":str(dt),"task":task,"days":days,"daily_rate":rate,"total":days*rate,"status":status}); st.success("Jornal guardado."); st.rerun()
+        if not worker.strip() or days*rate<=0:
+            st.warning("Completa trabajador y valor.")
+        else:
+            pagado=pagador in SOCIOS
+            insert("workers",{"worker":worker.strip(),"work_date":str(dt),"task":task,"days":days,
+                              "daily_rate":rate,"total":days*rate,"status":"Pagado" if pagado else "Pendiente",
+                              "paid_by":pagador if pagado else None})
+            st.session_state["jornal_guardado"]=True
+            st.rerun()
     if workers:
-        st.dataframe(frame(workers),use_container_width=True,hide_index=True)
+        pendientes=[r for r in workers if r.get("status")=="Pendiente"]
+        faltan=[r for r in workers if r.get("status")=="Pagado" and not r.get("paid_by")]
+        st.metric("Pendiente de pago",money(sum(float(r.get("total") or 0) for r in pendientes)))
+        if faltan:
+            st.warning(f"{len(faltan)} jornales ya pagados sin socio identificado. Asigna el pagador sin volver a registrar el coste.")
+        st.markdown("#### Registrar o corregir un pago")
+        registros={r["id"]:r for r in pendientes+faltan+workers}
+        def etiqueta(i):
+            r=registros[i]
+            return f"{r['work_date']} · {r['worker']} · {r.get('task') or ''} · {money(r['total'])} · {r['status']} · {r.get('paid_by') or 'Sin asignar'} · {str(i)[:8]}"
+        rid=st.selectbox("Jornal",list(registros),format_func=etiqueta)
+        with st.form(f"pago_{rid}"):
+            socio=st.selectbox("Socio que pagó",["",*SOCIOS],key=f"socio_{rid}")
+            guardar=st.form_submit_button("Confirmar pago o corregir socio")
+        if guardar:
+            if not socio:
+                st.warning("Selecciona el socio que pagó.")
+            else:
+                update("workers",rid,{"status":"Pagado","paid_by":socio})
+                st.session_state["jornal_guardado"]=True
+                st.rerun()
+        st.dataframe(frame(workers).rename(columns={"paid_by":"Pagado por","status":"Estado","worker":"Trabajador","work_date":"Fecha","task":"Labor","days":"Jornales","daily_rate":"Valor por jornal","total":"Total COP"}),use_container_width=True,hide_index=True)
     else:
         st.info("Sin jornales.")
-
 elif page=="Inventario":
     st.subheader("Inventario de insumos")
     with st.form("inventory_add",clear_on_submit=True):
@@ -277,7 +339,6 @@ elif page=="Inventario":
         st.info("Inventario vacío.")
     low=[i for i in inventory if float(i.get("quantity") or 0)<=float(i.get("min_stock") or 0)]
     if low: st.warning("Stock bajo: "+", ".join(i["product"] for i in low))
-
 elif page=="Facturas y recibos":
     st.subheader("Facturas, recibos y comprobantes")
     st.caption("Archivos privados en Supabase Storage. Los socios autenticados pueden abrirlos desde la aplicación.")
@@ -307,7 +368,6 @@ elif page=="Facturas y recibos":
                     st.link_button("Abrir archivo (enlace válido 5 minutos)",signed["signedURL"])
                 except Exception: st.warning("No se pudo generar el enlace. Comprueba permisos de Storage.")
     else: st.info("No hay documentos.")
-
 elif page=="Ingresos y ventas":
     st.subheader("Ingresos y ventas")
     with st.form("sales_add",clear_on_submit=True):
@@ -322,7 +382,6 @@ elif page=="Ingresos y ventas":
         st.dataframe(frame(sales),use_container_width=True,hide_index=True)
     else:
         st.info("Sin ventas.")
-
 elif page=="Producción y cosecha":
     st.subheader("Producción y cosecha")
     with st.form("harvest_add",clear_on_submit=True):
@@ -337,7 +396,6 @@ elif page=="Producción y cosecha":
         st.dataframe(frame(harvests),use_container_width=True,hide_index=True)
     else:
         st.info("Sin cosechas.")
-
 elif page=="Gestión de registros":
     st.subheader("Edición y control de movimientos")
     st.caption("Los cambios quedan registrados automáticamente en Auditoría. La eliminación está reservada al administrador.")
@@ -348,13 +406,16 @@ elif page=="Gestión de registros":
     if records:
         df=frame(records)
         protected=[c for c in ["id","created_at","created_by"] if c in df.columns]
+        if table=="workers":
+            protected.extend(["status","paid_by"])
+            st.caption("Para registrar o corregir pagos, abre Trabajadores y jornales.")
         edited=st.data_editor(df,use_container_width=True,hide_index=True,num_rows="fixed",disabled=protected,key=f"edit_{table}")
         if st.button("Guardar cambios de esta tabla",key=f"save_{table}"):
             original={str(r["id"]):r for r in records}
             changed=0
             for row in edited.to_dict("records"):
                 rid=str(row["id"]); old=original.get(rid,{})
-                payload={k:(None if pd.isna(v) else v) for k,v in row.items() if k not in ["id","created_at","created_by","updated_by"] and str(v)!=str(old.get(k))}
+                payload={k:(None if pd.isna(v) else v) for k,v in row.items() if k not in protected and k not in ["id","created_at","created_by","updated_by"] and str(v)!=str(old.get(k))}
                 if payload:
                     update(table,rid,payload); changed+=1
             if changed: st.success(f"{changed} registro(s) actualizado(s) y auditado(s)."); st.rerun()
@@ -367,26 +428,20 @@ elif page=="Gestión de registros":
                 if st.button("Eliminar definitivamente",disabled=not sure,key=f"delete_{table}"):
                     delete(table,opts[chosen]["id"]); st.success("Registro eliminado y evento auditado."); st.rerun()
     else: st.info("No hay registros en esta tabla.")
-
 elif page=="Socios y balances":
     st.subheader("Balance individual de los socios")
-    st.info("El porcentaje determina cómo se reparte el coste total. Se inicia con 25 % por socio y el administrador puede cambiarlo. Las aportaciones y los gastos pagados directamente se acreditan por separado.")
-    names=sorted(set([r.get("partner","") for r in contributions]+[r.get("paid_by","") for r in expenses])); names=[n for n in names if n and n.lower()!="caja común"]
-    if not names: names=["Socio 1","Socio 2","Socio 3","Socio 4"]
-    sharemap={s["partner"]:float(s["share_percent"]) for s in shares}
-    default_pct=100/len(names)
+    st.info("Se reparten todos los costes, incluidos los jornales pendientes. Cada pago se acredita al socio que lo hizo. Los gastos de caja común no se acreditan de nuevo.")
     total_project=cost_exp+cost_workers
-    rows_out=[]
-    for name in names:
-        pct=sharemap.get(name,default_pct)
-        cash=sum(float(r.get("amount") or 0) for r in contributions if r.get("partner")==name)
-        paid=sum(float(r.get("total") or 0) for r in expenses if r.get("paid_by")==name)
-        due=total_project*pct/100
-        rows_out.append({"Socio":name,"Participación %":pct,"Aportaciones COP":cash,"Gastos pagados directamente COP":paid,"Total acreditado COP":cash+paid,"Parte del coste COP":due,"Saldo a favor / (pendiente) COP":cash+paid-due})
+    rows_out=balance(expenses,contributions,workers)
+    revisar=[r for r in contributions if normalizar(r.get("partner")) not in SOCIOS]
+    revisar.extend(r for r in expenses if normalizar(r.get("paid_by")) not in [*SOCIOS,"CAJA COMÚN"])
+    revisar.extend(r for r in workers if r.get("status")=="Pagado" and normalizar(r.get("paid_by")) not in SOCIOS)
+    if revisar:
+        st.warning(f"{len(revisar)} movimientos sin socio reconocido. Revisa estos registros antes de liquidar saldos.")
+        st.dataframe(frame(revisar),hide_index=True)
     st.dataframe(pd.DataFrame(rows_out),use_container_width=True,hide_index=True)
     st.caption("Saldo positivo = ha cubierto más que su parte estimada. Saldo negativo = tiene una aportación pendiente estimada. No equivale por sí solo a una deuda legal entre socios.")
     st.metric("Coste total considerado",money(total_project))
-
 elif page=="Informes":
     st.subheader("Informes mensuales y anuales")
     today=date.today(); year=st.selectbox("Año",list(range(today.year-5,today.year+2)),index=5)
@@ -417,7 +472,6 @@ elif page=="Informes":
         st.metric("Coste registrado por kg cosechado",money(period_cost/kg))
     else:
         st.info("Para calcular coste/kg, registra cosechas en kg o toneladas. Racimos y cajas no se convierten sin un peso real.")
-
 elif page=="Auditoría":
     st.subheader("Registro de auditoría")
     st.caption("Historial automático de altas, modificaciones y eliminaciones. El registro lo genera la base de datos.")
@@ -427,7 +481,6 @@ elif page=="Auditoría":
     else:
         st.info("Todavía no hay eventos auditados.")
     st.download_button("⬇️ Exportar auditoría",excel_bytes({"Auditoría":logs}),"auditoria_finca.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-
 elif page=="Administración" and admin():
     st.subheader("Configuración de socios y participaciones")
     current_hectares=float(farm_config[0]["hectares"]) if farm_config else 4.0
@@ -437,28 +490,14 @@ elif page=="Administración" and admin():
     if save_area:
         supabase.table("farm_config").upsert({"id":1,"hectares":hectares,"updated_by":st.session_state["user_id"]}).execute(); st.cache_data.clear()
         st.success("Superficie guardada."); st.rerun()
-    st.warning("La suma de los porcentajes debe ser exactamente 100 %. Configura nombres y porcentajes acordados entre los cuatro socios.")
-    existing={x["partner"]:x for x in shares}
-    with st.form("share_setup"):
-        for i in range(4):
-            old=list(existing.values())[i] if i<len(existing) else {}
-            n=st.text_input(f"Socio {i+1}",value=old.get("partner",f"Socio {i+1}"),key=f"pname{i}")
-            pct=st.number_input(f"Participación {i+1} (%)",min_value=0.0,max_value=100.0,value=float(old.get("share_percent",25)),step=1.0,key=f"pshare{i}")
-        save=st.form_submit_button("Guardar participaciones")
-    if save:
-        entries=[(st.session_state[f"pname{i}"].strip(),float(st.session_state[f"pshare{i}"])) for i in range(4)]
-        if any(not n for n,p in entries) or abs(sum(p for n,p in entries)-100)>0.001: st.error("Completa los cuatro nombres y asegúrate de que sumen 100 %.")
-        else:
-            for n,pct in entries:
-                supabase.table("partner_shares").upsert({"partner":n,"share_percent":pct,"updated_by":st.session_state["user_id"]},on_conflict="partner").execute()
-            st.cache_data.clear()
-            st.success("Participaciones guardadas."); st.rerun()
+    st.markdown("#### Participaciones fijas")
+    for nombre,pct in SOCIOS.items():
+        st.write(f"{nombre} · {pct:.2f} %".replace(".",","))
     st.divider()
     st.markdown("#### Exportación general")
     st.download_button("⬇️ Descargar todos los datos en Excel",excel_bytes({t:data[t] for t in ["expenses","contributions","workers","inventory","sales","harvests","receipts","audit_log"]}),"respaldo_finca_control.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     st.markdown("#### Permisos")
-    st.write("Los socios pueden consultar, registrar y modificar datos. Solo el administrador puede eliminar registros y administrar participaciones.")
+    st.write("Los socios pueden consultar, registrar y modificar datos. Solo el administrador puede eliminar registros.")
     st.caption("Para asignar administradores, sigue las instrucciones de migration_v2.sql.")
-
 st.divider()
 st.caption("Finca Control 2.0 · Supabase PostgreSQL + Storage · COP · Actualización automática cada 5 minutos")
