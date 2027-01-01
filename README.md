@@ -2,15 +2,6 @@
 
 Esta entrega es para una única finca por proyecto. Conserva los archivos originales, el historial y un respaldo de la base y de Storage. La versión 4 usa un libro de movimientos separado y reutiliza los módulos de inventario, comprobantes, configuración y autenticación.
 
-## Antes de cambiar la aplicación
-
-1. Guarda una copia de tu aplicación anterior y de sus dependencias. Haz un respaldo restaurable de Supabase y descarga los comprobantes. El Excel sirve para comparar cifras, no sustituye al respaldo.
-2. Prueba primero en una copia del proyecto. En SQL Editor ejecuta las consultas de revisar.sql por separado. La primera debería devolver cero filas. Si hay columnas ausentes, fechas vacías, importes negativos, usuarios ajenos o datos incompatibles, detente y revisa el esquema. La tabla audit_log puede usar id en lugar de changed_at. Confirma los totales y el número de registros.
-3. Revisa user_roles. Debe haber un administrador con rol admin y una fila por cada socio autorizado con rol partner o socio. La versión anterior permitía socios sin fila explícita. El administrador del proyecto debe darles acceso antes de migrar. Revisa también que las políticas existentes de las tablas auxiliares y del bucket finca-comprobantes restrinjan el acceso a la finca.
-4. Acuerda una pausa en la captura de datos. Ejecuta finca4.sql completo en el editor de SQL, con permisos de propietario. Si hay un error, revisa el mensaje y no instales el nuevo app.py hasta resolverlo. La migración usa una transacción. No borra registros ni reescribe las tablas anteriores.
-5. Sustituye app.py y requirements.txt en la raíz del repositorio de Streamlit. Usa Python 3.12 y conserva SUPABASE_URL y SUPABASE_ANON_KEY en Secrets. Nunca subas contraseñas ni claves administrativas al repositorio. Reinicia y entra con las cuentas existentes.
-6. Revisa Administración y Auditoría antes de reabrir la captura. Si falta un usuario, revisa la lista privada finca4.miembros en SQL Editor. La primera ejecución copia los usuarios de user_roles una vez. Los cambios posteriores de acceso deben mantenerse también en finca4.miembros. Para retirar permisos a un usuario, revoca también su acceso de autenticación y las sesiones abiertas. No habilites la exposición pública de este esquema.
-
 ## Qué se importa y cómo conciliar
 
 - Los gastos, jornales, ventas y cosechas originales se copian una vez. Volver a ejecutar el mismo SQL no duplica el historial ni incorpora operaciones posteriores de la versión antigua. No uses las dos versiones al mismo tiempo.
