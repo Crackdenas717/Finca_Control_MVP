@@ -180,6 +180,7 @@ if "role" not in st.session_state:
         st.error("Falta aplicar la migración SQL de Finca Control 2.0. No continúes registrando cambios hasta ejecutarla.")
         st.stop()
 SOCIOS={"STIVEN LOZADA":33.34,"JAVIER CORREA":33.33,"BRAYAN CARDENAS":33.33}
+META_POR_SOCIO = 46_665_500  # Pesos colombianos por socio
 PAGADORES=[*SOCIOS,"Caja común"]
 
 from postgrest.exceptions import APIError
@@ -234,6 +235,34 @@ def guardar_jornal(cambios, anterior=None):
 def normalizar(nombre):
     return " ".join((nombre or "").upper().split())
 
+def metas_aportes(aportes):
+    acumulado = dict.fromkeys(SOCIOS, 0)
+    sin_asignar = 0
+    for fila in aportes:
+        nombre = normalizar(fila.get("partner"))
+        if nombre in acumulado:
+            acumulado[nombre] += float(fila.get("amount") or 0)
+        else:
+            sin_asignar += 1
+    return [(nombre, valor, max(0, META_POR_SOCIO - valor),
+             max(0, valor - META_POR_SOCIO)) for nombre, valor in acumulado.items()], sin_asignar
+
+def mostrar_metas(aportes):
+    filas, sin_asignar = metas_aportes(aportes)
+    st.markdown("#### Meta de aportaciones")
+    st.write(f"**{money(META_POR_SOCIO)} COP por socio** · Meta total {money(META_POR_SOCIO * len(SOCIOS))} COP")
+    st.caption("Solo se suman las aportaciones registradas desde el inicio. Los gastos y jornales pagados directamente se reconocen en el balance de costes.")
+    for nombre, aportado, pendiente, excedente in filas:
+        estado = f"Faltan {money(pendiente)}" if pendiente else "Meta cumplida"
+        if excedente:
+            estado = f"Excedente de {money(excedente)}"
+        st.write(f"**{nombre}** · Aportado {money(aportado)} · {estado}")
+        st.progress(max(0.0, min(1.0, aportado / META_POR_SOCIO)))
+    st.caption("Pendiente entre los tres socios, sin compensar excedentes: " + money(sum(f[2] for f in filas)) + " COP")
+    if sin_asignar:
+        st.warning(f"Hay {sin_asignar} aportaciones sin socio reconocido. Revisa los nombres en Gestión de registros.")
+    st.divider()
+
 def balance(gastos, aportes, jornales):
     coste=sum(float(r.get("total") or 0) for r in gastos+jornales)
     filas=[]
@@ -254,6 +283,44 @@ def navegar(destino):
     st.session_state["cerrar_menu"]=True
 def frame(rows):
     return pd.DataFrame(rows) if rows else pd.DataFrame()
+import math
+import re
+
+IMPORTE={"total","amount","unit_price","daily_rate","price","Total COP","Valor por jornal"}
+MEDIDA={"days","quantity","min_stock","rejected","Jornales","Cantidad","hectares"}
+
+def es_peso(col):
+    return col in IMPORTE or col.endswith(" COP")
+
+def compacto(valor):
+    if pd.isna(valor):
+        return ""
+    return str(valor).removesuffix(".0").replace(".",",")
+
+errores_cantidad=[]
+def cantidad(etiqueta):
+    entrada=st.text_input(etiqueta,value="0",help="Sin separador de miles. Puedes escribir 0,5 para indicar la mitad.").strip()
+    if re.fullmatch(r"[0-9]+(?:[.,][0-9]+)?",entrada):
+        valor=float(entrada.replace(",","."))
+        if math.isfinite(valor):
+            return valor
+    errores_cantidad.append(etiqueta)
+    return 0
+
+def formato_editor(df):
+    return {col:st.column_config.NumberColumn(format="%.0f") for col in df if es_peso(col)}
+
+def tabla(df,**kwargs):
+    vista=df.copy()
+    for col in vista:
+        if es_peso(col):
+            vista[col]=vista[col].map(lambda v: None if pd.isna(v) else round(float(v)))
+        elif col=="Participación %":
+            vista[col]=vista[col].map(lambda v:f"{v:.2f} %".replace(".",","))
+        elif col in MEDIDA:
+            vista[col]=vista[col].map(compacto)
+    st.dataframe(vista,column_config=formato_editor(vista),**kwargs)
+
 def excel_bytes(sheets):
     out=BytesIO()
     with pd.ExcelWriter(out,engine="openpyxl") as writer:
@@ -261,6 +328,11 @@ def excel_bytes(sheets):
             df=frame(rows)
             if df.empty: df=pd.DataFrame({"Información":["Sin registros"]})
             df.to_excel(writer,index=False,sheet_name=name[:31])
+            hoja=writer.sheets[name[:31]]
+            for indice,col in enumerate(df,1):
+                if es_peso(col):
+                    for fila in range(2,len(df)+2):
+                        hoja.cell(fila,indice).number_format="#,##0"
     return out.getvalue()
 def period_filter(rows,field,start,end):
     return [r for r in rows if r.get(field) and start<=str(r[field])[:10]<=end]
@@ -324,7 +396,7 @@ def historial(filas,tabla):
 
 def mostrar(filas):
     vista=frame(filas).drop(columns=["id","created_at","created_by","updated_by","updated_at","storage_path"],errors="ignore")
-    st.dataframe(vista.rename(columns={"paid_by":"Pagado por","status":"Estado","worker":"Trabajador",
+    tabla(vista.rename(columns={"paid_by":"Pagado por","status":"Estado","worker":"Trabajador",
         "work_date":"Fecha","task":"Labor","days":"Jornales","daily_rate":"Valor por jornal",
         "total":"Total COP","description":"Descripción","spent_on":"Fecha","partner":"Socio",
         "amount":"Importe COP","product":"Producto","quantity":"Cantidad","category":"Categoría"}),
@@ -395,7 +467,7 @@ if page=="Dashboard":
         st.markdown("#### Últimos movimientos")
         recent=sorted(expenses+contributions+sales,key=lambda x:x.get("created_at") or "",reverse=True)[:10]
         if recent:
-            st.dataframe(frame(recent),use_container_width=True,hide_index=True)
+            tabla(frame(recent),use_container_width=True,hide_index=True)
         else:
             st.info("Sin movimientos.")
     st.caption("Nota: el resultado incluye los jornales registrados aparte. No dupliques esos mismos jornales también como gastos.")
@@ -407,11 +479,14 @@ elif page=="Gastos y compras":
             f=st.date_input("Fecha",date.today()); cat=st.selectbox("Categoría",["Preparación del terreno","Semillas y plántulas","Fertilizantes","Agroquímicos","Mano de obra","Transporte","Maquinaria y herramientas","Riego","Otros"])
             desc=st.text_input("Descripción"); supplier=st.text_input("Proveedor")
         with x2:
-            qty=st.number_input("Cantidad",min_value=0.0); unit=st.text_input("Unidad")
-            price=st.number_input("Precio unitario COP",min_value=0.0,step=1000.0)
+            qty=cantidad("Cantidad"); unit=st.text_input("Unidad")
+            price=st.number_input("Precio unitario COP",min_value=0,step=1000,format="%d")
             payer=st.selectbox("Pagado por",["",*PAGADORES])
         notes=st.text_area("Observaciones"); st.write("**Total:**",money(qty*price))
         ok=st.form_submit_button("Guardar gasto",use_container_width=True)
+    if ok and errores_cantidad:
+        st.error("Revisa " + ", ".join(errores_cantidad) + ". Escribe un número sin separador de miles, por ejemplo 2 o 0,5.")
+        st.stop()
     if ok:
         if not payer or not desc.strip() or qty*price<=0: st.warning("Completa pagador, descripción e importe.")
         else:
@@ -427,7 +502,7 @@ elif page=="Gastos y compras":
         label=st.selectbox("Selecciona un gasto para modificar",list(choices))
         rec=choices[label]
         with st.form(f"expense_edit_{rec['id']}"):
-            desc2=st.text_input("Descripción",rec.get("description","")); total2=st.number_input("Total COP",min_value=0.0,value=float(rec.get("total") or 0),step=1000.0)
+            desc2=st.text_input("Descripción",rec.get("description","")); total2=st.number_input("Total COP",min_value=0.0,value=float(rec.get("total") or 0),step=1000.0,format="%.0f")
             opciones=list(dict.fromkeys([rec.get("paid_by") or "",*PAGADORES]))
             payer2=st.selectbox("Pagado por",opciones,key=f"pagador_{rec['id']}")
             note2=st.text_area("Observaciones",rec.get("notes") or "")
@@ -444,13 +519,17 @@ elif page=="Gastos y compras":
 elif page=="Aportaciones":
     st.subheader("Aportaciones de socios")
     with st.form("contrib_add",clear_on_submit=True):
-        p=st.selectbox("Socio",["",*SOCIOS]); amt=st.number_input("Importe COP",min_value=0.0,step=10000.0)
+        p=st.selectbox("Socio",["",*SOCIOS]); amt=st.number_input("Importe COP",min_value=0,step=10000,format="%d")
         dt=st.date_input("Fecha",date.today()); method=st.selectbox("Forma",["Efectivo","Transferencia","Consignación","Otro"])
         ref=st.text_input("Referencia"); note=st.text_area("Observaciones")
         ok=st.form_submit_button("Registrar aportación")
+    if ok and errores_cantidad:
+        st.error("Revisa " + ", ".join(errores_cantidad) + ". Escribe un número sin separador de miles, por ejemplo 2 o 0,5.")
+        st.stop()
     if ok:
         if not p.strip() or amt<=0: st.warning("Indica socio e importe.")
         else: insert("contributions",{"partner":p,"amount":amt,"contributed_on":str(dt),"method":method,"reference":ref,"notes":note}); st.session_state["aviso"]="Aportación registrada."; st.rerun()
+    mostrar_metas(contributions)
     if contributions:
         mostrar(historial(contributions,"contributions"))
     else:
@@ -459,9 +538,12 @@ elif page=="Trabajadores y jornales":
     st.subheader("Trabajadores y jornales")
     with st.form("worker_add",clear_on_submit=True):
         worker=st.text_input("Trabajador"); dt=st.date_input("Fecha",date.today()); task=st.text_input("Labor")
-        days=st.number_input("Jornales",min_value=0.0,step=.5); rate=st.number_input("Valor por jornal COP",min_value=0.0,step=1000.0)
+        days=cantidad("Jornales"); rate=st.number_input("Valor por jornal COP",min_value=0,step=1000,format="%d")
         pagador=st.selectbox("¿Quién pagó el jornal?",["Pendiente de pago",*SOCIOS])
         ok=st.form_submit_button("Guardar jornal")
+    if ok and errores_cantidad:
+        st.error("Revisa " + ", ".join(errores_cantidad) + ". Escribe un número sin separador de miles, por ejemplo 2 o 0,5.")
+        st.stop()
     if ok:
         if not worker.strip() or days*rate<=0:
             st.warning("Completa trabajador y valor.")
@@ -506,8 +588,11 @@ elif page=="Inventario":
     st.subheader("Inventario de insumos")
     with st.form("inventory_add",clear_on_submit=True):
         prod=st.text_input("Producto"); cat=st.selectbox("Tipo",["Semillas y plántulas","Fertilizantes","Agroquímicos","Herramientas","Combustible","Otros"])
-        qty=st.number_input("Cantidad",min_value=0.0); unit=st.text_input("Unidad"); minimum=st.number_input("Stock mínimo",min_value=0.0); loc=st.text_input("Ubicación")
+        qty=cantidad("Cantidad"); unit=st.text_input("Unidad"); minimum=cantidad("Stock mínimo"); loc=st.text_input("Ubicación")
         ok=st.form_submit_button("Guardar producto")
+    if ok and errores_cantidad:
+        st.error("Revisa " + ", ".join(errores_cantidad) + ". Escribe un número sin separador de miles, por ejemplo 2 o 0,5.")
+        st.stop()
     if ok:
         if prod.strip(): insert("inventory",{"product":prod,"category":cat,"quantity":qty,"unit":unit,"min_stock":minimum,"location":loc}); st.session_state["aviso"]="Producto guardado."; st.rerun()
         else: st.warning("Escribe el nombre.")
@@ -522,10 +607,13 @@ elif page=="Facturas y recibos":
     st.caption("Archivos privados en Supabase Storage. Los socios autenticados pueden abrirlos desde la aplicación.")
     with st.form("receipt_add",clear_on_submit=True):
         dt=st.date_input("Fecha documento",date.today()); typ=st.selectbox("Tipo",["Factura","Recibo","Comprobante de transferencia","Otro"])
-        number=st.text_input("Número / referencia"); amount=st.number_input("Importe COP",min_value=0.0)
+        number=st.text_input("Número / referencia"); amount=st.number_input("Importe COP",min_value=0,step=1,format="%d")
         issuer=st.text_input("Emisor / establecimiento"); related=st.selectbox("Relacionado con",["Gasto","Aportación","Venta","Otro"])
         notes=st.text_area("Notas"); file=st.file_uploader("Adjuntar fotografía o PDF",type=["pdf","png","jpg","jpeg","webp"])
         ok=st.form_submit_button("Guardar documento")
+    if ok and errores_cantidad:
+        st.error("Revisa " + ", ".join(errores_cantidad) + ". Escribe un número sin separador de miles, por ejemplo 2 o 0,5.")
+        st.stop()
     if ok:
         firma=(str(dt),typ,number,amount,issuer,related,notes,(file.name,file.size) if file else None)
         comprobar_doble("receipts",firma)
@@ -553,9 +641,12 @@ elif page=="Ingresos y ventas":
     st.subheader("Ingresos y ventas")
     with st.form("sales_add",clear_on_submit=True):
         dt=st.date_input("Fecha",date.today()); buyer=st.text_input("Comprador"); prod=st.text_input("Producto",value="Plátano")
-        qty=st.number_input("Cantidad",min_value=0.0); unit=st.selectbox("Unidad",["kg","toneladas","racimos","cajas"])
-        price=st.number_input("Precio unitario COP",min_value=0.0); notes=st.text_area("Observaciones")
+        qty=cantidad("Cantidad"); unit=st.selectbox("Unidad",["kg","toneladas","racimos","cajas"])
+        price=st.number_input("Precio unitario COP",min_value=0,step=1,format="%d"); notes=st.text_area("Observaciones")
         ok=st.form_submit_button("Guardar venta")
+    if ok and errores_cantidad:
+        st.error("Revisa " + ", ".join(errores_cantidad) + ". Escribe un número sin separador de miles, por ejemplo 2 o 0,5.")
+        st.stop()
     if ok:
         if qty*price<=0: st.warning("Cantidad y precio deben ser mayores que cero.")
         else: insert("sales",{"sale_date":str(dt),"buyer":buyer,"product":prod,"quantity":qty,"unit":unit,"unit_price":price,"total":qty*price,"notes":notes}); st.session_state["aviso"]="Venta guardada."; st.rerun()
@@ -567,9 +658,12 @@ elif page=="Producción y cosecha":
     st.subheader("Producción y cosecha")
     with st.form("harvest_add",clear_on_submit=True):
         dt=st.date_input("Fecha",date.today()); plot=st.text_input("Lote / parcela"); quality=st.selectbox("Calidad",["Primera","Segunda","Tercera","Mixta"])
-        qty=st.number_input("Cantidad cosechada",min_value=0.0); unit=st.selectbox("Unidad",["kg","toneladas","racimos","cajas"])
-        rejected=st.number_input("Cantidad descartada",min_value=0.0); notes=st.text_area("Observaciones")
+        qty=cantidad("Cantidad cosechada"); unit=st.selectbox("Unidad",["kg","toneladas","racimos","cajas"])
+        rejected=cantidad("Cantidad descartada"); notes=st.text_area("Observaciones")
         ok=st.form_submit_button("Registrar cosecha")
+    if ok and errores_cantidad:
+        st.error("Revisa " + ", ".join(errores_cantidad) + ". Escribe un número sin separador de miles, por ejemplo 2 o 0,5.")
+        st.stop()
     if ok:
         if qty<=0: st.warning("Introduce cantidad.")
         else: insert("harvests",{"harvest_date":str(dt),"plot":plot,"quality":quality,"quantity":qty,"unit":unit,"rejected":rejected,"notes":notes}); st.session_state["aviso"]="Cosecha guardada."; st.rerun()
@@ -592,7 +686,7 @@ elif page=="Gestión de registros":
         if table=="workers":
             protected.extend(["status","paid_by"])
             st.caption("Para registrar o corregir pagos, abre Trabajadores y jornales.")
-        edited=st.data_editor(df,use_container_width=True,hide_index=True,num_rows="fixed",disabled=protected,key=f"edit_{table}_{tuple(r['id'] for r in records)}")
+        edited=st.data_editor(df,column_config=formato_editor(df),use_container_width=True,hide_index=True,num_rows="fixed",disabled=protected,key=f"edit_{table}_{tuple(r['id'] for r in records)}")
         if st.button("Guardar cambios de esta tabla",key=f"save_{table}"):
             original={str(r["id"]):r for r in records}
             changed=0
@@ -616,6 +710,7 @@ elif page=="Gestión de registros":
                     delete(table,opts[chosen]["id"]); st.session_state["aviso"]="Registro eliminado y evento auditado."; st.rerun()
     else: st.info("No hay registros en esta tabla.")
 elif page=="Socios y balances":
+    mostrar_metas(contributions)
     st.subheader("Balance individual de los socios")
     st.info("Se reparten todos los costes, incluidos los jornales pendientes. Cada pago se acredita al socio que lo hizo. Los gastos de caja común no se acreditan de nuevo.")
     total_project=cost_exp+cost_workers
@@ -625,8 +720,8 @@ elif page=="Socios y balances":
     revisar.extend(r for r in workers if r.get("status")=="Pagado" and normalizar(r.get("paid_by")) not in SOCIOS)
     if revisar:
         st.warning(f"{len(revisar)} movimientos sin socio reconocido. Revisa estos registros antes de liquidar saldos.")
-        st.dataframe(frame(revisar),hide_index=True)
-    st.dataframe(pd.DataFrame(rows_out),use_container_width=True,hide_index=True)
+        tabla(frame(revisar),hide_index=True)
+    tabla(pd.DataFrame(rows_out),use_container_width=True,hide_index=True)
     st.caption("Saldo positivo = ha cubierto más que su parte estimada. Saldo negativo = tiene una aportación pendiente estimada. No equivale por sí solo a una deuda legal entre socios.")
     st.metric("Coste total considerado",money(total_project))
 elif page=="Informes":
@@ -664,7 +759,7 @@ elif page=="Auditoría":
     st.caption("Historial automático de altas, modificaciones y eliminaciones. El registro lo genera la base de datos.")
     logs=data["audit_log"]
     if logs:
-        st.dataframe(frame(historial(logs,"audit_log")),use_container_width=True,hide_index=True)
+        tabla(frame(historial(logs,"audit_log")),use_container_width=True,hide_index=True)
     else:
         st.info("Todavía no hay eventos auditados.")
     exportar("auditoria_finca.xlsx",lambda: {"Auditoría":logs})
